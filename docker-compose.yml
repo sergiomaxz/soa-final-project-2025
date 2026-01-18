@@ -1,0 +1,133 @@
+version: "3.8"
+
+services:
+  nginx:
+    image: nginx:latest
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - ride_service
+      - user_service
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+
+  user_service:
+    build: ./user_service
+    environment:
+      - SERVICE_NAME=user_service
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317
+    expose:
+      - "5001"
+
+  ride_service:
+    build: ./ride_service
+    environment:
+      - SERVICE_NAME=ride_service
+      - USER_SERVICE_URL=http://user_service:5001/users/
+      - RABBIT_HOST=rabbitmq
+      - RIDE_EVENTS_QUEUE=ride_finished_queue
+      - COMPENSATIONS_QUEUE=ride_compensations
+      - KEYCLOAK_REALM_URL=http://keycloak:8080/realms/bike-realm
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317
+    expose:
+      - "5002"
+    depends_on:
+      - rabbitmq
+      - keycloak
+      - user_service
+
+  analytics_service:
+    build: ./analytics_service
+    environment:
+      - SERVICE_NAME=analytics_service
+      - RABBIT_HOST=rabbitmq
+      - RIDE_EVENTS_QUEUE=ride_finished_queue
+      - COMPENSATIONS_QUEUE=ride_compensations
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4317
+    expose:
+      - "5003"
+    depends_on:
+      - rabbitmq
+
+  # Keycloak (ЛР5)
+  keycloak_db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: keycloak
+    volumes:
+      - keycloak_db_data:/var/lib/postgresql/data
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:24.0
+    command: start-dev
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://keycloak_db:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: keycloak
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+    ports:
+      - "8081:8080"
+    depends_on:
+      - keycloak_db
+
+  # Observability (ЛР6)
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    ports:
+      - "16686:16686"  # UI
+      - "4317:4317"    # OTLP gRPC
+
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./prometheus:/etc/prometheus
+      - prometheus_data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    ports:
+      - "9090:9090"
+    depends_on:
+      - user_service
+      - ride_service
+      - analytics_service
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    volumes:
+      - grafana_data:/var/lib/grafana
+
+  # --- AIOps ---
+  n8n:
+    image: n8nio/n8n
+    ports:
+      - "5678:5678"
+    environment:
+      - N8N_SECURE_COOKIE=false
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+volumes:
+  keycloak_db_data:
+  n8n_data:
+  grafana_data:
+  prometheus_data:

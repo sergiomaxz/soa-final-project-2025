@@ -1,0 +1,27 @@
+groups:
+  - name: bike_system_alerts
+    rules:
+      - alert: InstanceDown
+        expr: up{job="services"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Instance {{ $labels.instance }} is down"
+
+      - alert: HighErrorRate
+        expr: rate(flask_http_request_total{status=~"5.."}[1m]) > 0.2
+        for: 10s
+        labels:
+          severity: warning
+        annotations:
+          summary: "High 5xx error rate on {{ $labels.instance }}"
+
+      # p99 latency based on prometheus-flask-exporter histogram
+      - alert: HighLatencyP99
+        expr: histogram_quantile(0.99, sum(rate(flask_http_request_duration_seconds_bucket[1m])) by (le, instance)) > 0.5
+        for: 10s
+        labels:
+          severity: warning
+        annotations:
+          summary: "High latency on {{ $labels.instance }}"
